@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>年度薪资个税优化工具 (宽屏优化版)</title>
+    
+    <!-- 加载 React 和 ReactDOM -->
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
+        input[type=number]::-webkit-inner-spin-button, input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+        input[type=number] { -moz-appearance: textfield; font-size: 16px !important; }
+        @media print { .no-print { display: none !important; } }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 flex flex-col min-h-screen">
+
+    <div id="root" class="flex-grow"></div>
+
+    <footer class="py-6 text-center text-gray-400 text-xs">
+        <p>年终奖算法修正：已强制使用月度速算扣除数 | 宽屏显示优化版</p>
+    </footer>
+
+    <script type="text/babel">
+        const { useState, useMemo } = React;
+
+        // -----------------------------------------------------------------------------
+        // 1. 图标组件
+        // -----------------------------------------------------------------------------
+        const IconBase = ({ children, size = 20, className = "" }) => (<svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className}>{children}</svg>);
+        const Calculator = (props) => (<IconBase {...props}><rect width="16" height="20" x="4" y="2" rx="2"/><line x1="8" x2="16" y1="6" y2="6"/><line x1="16" x2="16" y1="14" y2="18"/><path d="M16 10h.01"/><path d="M12 10h.01"/><path d="M8 10h.01"/><path d="M12 14h.01"/><path d="M8 14h.01"/><path d="M12 18h.01"/><path d="M8 18h.01"/></IconBase>);
+        const Wallet = (props) => (<IconBase {...props}><path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/></IconBase>);
+        const PieChart = (props) => (<IconBase {...props}><path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/></IconBase>);
+        const TrendingDown = (props) => (<IconBase {...props}><polyline points="22 17 13.5 8.5 8.5 13.5 2 7"/><polyline points="16 17 22 17 22 11"/></IconBase>);
+        const CheckCircle2 = (props) => (<IconBase {...props}><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></IconBase>);
+        const HelpCircle = (props) => (<IconBase {...props}><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></IconBase>);
+        const ChevronDown = (props) => (<IconBase {...props}><path d="m6 9 6 6 6-6"/></IconBase>);
+        const ChevronUp = (props) => (<IconBase {...props}><path d="m18 15-6-6-6 6"/></IconBase>);
+        const AlertCircle = (props) => (<IconBase {...props}><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></IconBase>);
+
+        // -----------------------------------------------------------------------------
+        // 2. 核心税法逻辑
+        // -----------------------------------------------------------------------------
+        
+        const COMPREHENSIVE_TAX_BRACKETS = [
+          { limit: 36000, rate: 0.03, deduction: 0 },
+          { limit: 144000, rate: 0.10, deduction: 2520 },
+          { limit: 300000, rate: 0.20, deduction: 16920 },
+          { limit: 420000, rate: 0.25, deduction: 31920 },
+          { limit: 660000, rate: 0.30, deduction: 52920 },
+          { limit: 960000, rate: 0.35, deduction: 85920 },
+          { limit: Infinity, rate: 0.45, deduction: 181920 },
+        ];
+
+        const BONUS_TAX_BRACKETS = [
+          { limit: 36000, rate: 0.03, deduction: 0 },
+          { limit: 144000, rate: 0.10, deduction: 210 },      
+          { limit: 300000, rate: 0.20, deduction: 1410 },     
+          { limit: 420000, rate: 0.25, deduction: 2660 },     
+          { limit: 660000, rate: 0.30, deduction: 4410 },     
+          { limit: 960000, rate: 0.35, deduction: 7160 },     
+          { limit: Infinity, rate: 0.45, deduction: 15160 },  
+        ];
+
+        const formatCurrency = (num) => new Intl.NumberFormat('zh-CN', { style: 'currency', currency: 'CNY', minimumFractionDigits: 0 }).format(num);
+
+        const calculateTax = (income, brackets) => {
+            if (income <= 0) return { tax: 0, rate: 0, deduction: 0 };
+            for (let i = 0; i < brackets.length; i++) {
+                if (income <= brackets[i].limit) {
+                    return { 
+                        tax: income * brackets[i].rate - brackets[i].deduction, 
+                        rate: brackets[i].rate, 
+                        deduction: brackets[i].deduction 
+                    };
+                }
+            }
+            const last = brackets[brackets.length - 1];
+            return { tax: income * last.rate - last.deduction, rate: last.rate, deduction: last.deduction };
+        };
+
+        // -----------------------------------------------------------------------------
+        // 3. 组件
+        // -----------------------------------------------------------------------------
+        const InputField = ({ label, value, onChange, icon: Icon }) => (
+            <div className="flex flex-col space-y-1.5">
+                <label className="text-sm font-medium text-gray-600 flex items-center gap-2">{Icon && <Icon size={16} />} {label}</label>
+                <div className="relative group">
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 font-medium">¥</span>
+                    <input 
+                        type="number" 
+                        min="0" 
+                        value={value} 
+                        onChange={(e) => {
+                            const val = e.target.value;
+                            onChange(val === '' ? '' : Number(val));
+                        }} 
+                        className="w-full pl-8 pr-4 py-3 md:py-2.5 text-base border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all bg-white/80 hover:bg-white shadow-sm hover:border-gray-300" 
+                    />
+                </div>
+            </div>
+        );
+
+        const DetailRow = ({ label, value, valueClass = "text-gray-800", isHeader = false, isBorderTop = false, isSecondary = false }) => (
+            <div className={`flex justify-between items-center h-8 text-sm ${isBorderTop ? 'border-t border-gray-200 mt-1 pt-1' : ''}`}>
+                <span className={`${isHeader ? 'font-bold text-gray-700' : (isSecondary ? 'text-gray-400 text-xs' : 'text-gray-600')}`}>{label}</span>
+                <span className={`${isHeader ? 'font-bold' : ''} ${valueClass}`}>{value}</span>
+            </div>
+        );
+
+        // 核心修改：ResultCard 布局加宽，数字不换行
+        const ResultCard = ({ title, totalTax, netIncome, details, isOptimal, highlight, onClick, isActive }) => (
+            <div 
+                onClick={onClick} 
+                className={`relative overflow-hidden rounded-xl border transition-all duration-300 cursor-pointer select-none flex flex-col h-full
+                ${isActive 
+                    ? (isOptimal 
+                        ? 'bg-[#f0fdf4] border-green-500 ring-1 ring-green-500 shadow-md' 
+                        : 'bg-blue-50 border-blue-500 ring-1 ring-blue-500 shadow-md') 
+                    : 'bg-white border-gray-200 hover:border-gray-300 shadow-sm hover:shadow-md'
+                }`}
+            >
+                {isOptimal && (
+                    <div className="absolute top-0 right-0 bg-green-500 text-white text-xs font-bold px-2 py-1 rounded-bl-lg z-10 shadow-sm">
+                        推荐方案
+                    </div>
+                )}
+                
+                <div className="p-5 space-y-5 flex-grow flex flex-col">
+                    {/* 标题栏 */}
+                    <div className="flex items-center gap-2 mb-1">
+                        {highlight ? <CheckCircle2 className={isOptimal ? "text-green-600" : "text-blue-600"} size={22} /> : <Wallet className="text-gray-400" size={22} />}
+                        <h3 className={`font-bold text-xl ${isActive ? (isOptimal ? 'text-green-900' : 'text-blue-900') : 'text-gray-700'}`}>
+                            {title}
+                        </h3>
+                        {!isActive && <span className="text-xs text-gray-400">(点击详情)</span>}
+                    </div>
+
+                    {/* 数据块 - 强制不换行，字体自适应但偏大 */}
+                    <div className="grid grid-cols-2 gap-4">
+                        <div className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex flex-col justify-center min-h-[90px]">
+                            <p className="text-xs text-gray-500 mb-1">预计到手 (年)</p>
+                            <p className={`text-xl md:text-2xl font-bold whitespace-nowrap ${isActive ? (isOptimal ? 'text-green-700' : 'text-blue-700') : 'text-gray-800'}`}>
+                                {formatCurrency(netIncome).replace('¥', '')}
+                            </p>
+                        </div>
+                        <div className="bg-white p-4 rounded-lg border border-gray-100 shadow-sm flex flex-col justify-center min-h-[90px]">
+                            <p className="text-xs text-gray-500 mb-1">总个税 (年)</p>
+                            <p className="text-xl md:text-2xl font-bold text-red-500 whitespace-nowrap">
+                                {formatCurrency(totalTax).replace('¥', '')}
+                            </p>
+                        </div>
+                    </div>
+
+                    {/* 虚线分割详情 */}
+                    <div className="pt-4 border-t border-dashed border-gray-300 text-sm space-y-2 mt-auto">
+                        <div className="flex justify-between text-gray-600">
+                            <span>综合所得税:</span>
+                            <span>{formatCurrency(details.salaryTaxData.tax)}</span>
+                        </div>
+                        <div className="flex justify-between text-gray-600">
+                            <span>年终奖个税:</span>
+                            <span>{formatCurrency(details.bonusTaxData.tax)}</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        );
+
+        const TaxTable = () => {
+            const [isOpen, setIsOpen] = useState(false);
+            return (
+                <div className="mt-6 border border-gray-200 rounded-xl bg-white overflow-hidden shadow-sm no-print">
+                    <button onClick={() => setIsOpen(!isOpen)} className="w-full flex items-center justify-between p-4 bg-gray-50 hover:bg-gray-100 transition-colors text-left">
+                        <span className="font-bold text-gray-700 flex items-center gap-2 text-sm"><HelpCircle size={16} /> 查看适用税率表</span>
+                        {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                    </button>
+                    {isOpen && (
+                        <div className="p-4 bg-gray-50 text-xs grid md:grid-cols-2 gap-4">
+                            <div>
+                                <h4 className="font-bold mb-2 text-gray-700"><Wallet size={12} className="inline mr-1"/> 综合所得 (工资)</h4>
+                                <table className="w-full bg-white rounded border border-gray-200">
+                                    <thead className="bg-gray-100 text-gray-600"><tr><th className="p-2">限额</th><th className="p-2">税率</th><th className="p-2">年度扣除</th></tr></thead>
+                                    <tbody>{COMPREHENSIVE_TAX_BRACKETS.map((r, i) => <tr key={i} className="border-t border-gray-100"><td className="p-2">{r.limit===Infinity?'>96万':r.limit}</td><td className="p-2 text-blue-600">{(r.rate*100).toFixed(0)}%</td><td className="p-2 font-mono">{r.deduction}</td></tr>)}</tbody>
+                                </table>
+                            </div>
+                            <div>
+                                <h4 className="font-bold mb-2 text-gray-700"><PieChart size={12} className="inline mr-1"/> 年终奖 (单独计税)</h4>
+                                <table className="w-full bg-white rounded border border-gray-200">
+                                    <thead className="bg-gray-100 text-gray-600"><tr><th className="p-2">限额</th><th className="p-2">税率</th><th className="p-2 text-red-500 font-bold">月度扣除</th></tr></thead>
+                                    <tbody>{BONUS_TAX_BRACKETS.map((r, i) => <tr key={i} className="border-t border-gray-100"><td className="p-2">{r.limit===Infinity?'>96万':r.limit}</td><td className="p-2 text-green-600">{(r.rate*100).toFixed(0)}%</td><td className="p-2 font-bold text-red-500 font-mono">{r.deduction}</td></tr>)}</tbody>
+                                </table>
+                            </div>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        function SalaryTaxOptimizer() {
+            // 输入状态
+            const [monthlySalary, setMonthlySalary] = useState(30000);
+            const [bonus, setBonus] = useState(100000);
+            const [insurance, setInsurance] = useState(4500);
+            const [deductions, setDeductions] = useState(2000);
+            const [detailView, setDetailView] = useState('optimal');
+
+            const result = useMemo(() => {
+                // 转换输入，处理空字符串情况
+                const _monthlySalary = Number(monthlySalary) || 0;
+                const _bonus = Number(bonus) || 0;
+                const _insurance = Number(insurance) || 0;
+                const _deductions = Number(deductions) || 0;
+
+                const yearlyStandardDeduction = 60000; // 5000 * 12
+                const yearlyInsurance = _insurance * 12;
+                const yearlySpecialDeductions = _deductions * 12;
+                const baseDeductions = yearlyStandardDeduction + yearlyInsurance + yearlySpecialDeductions;
+                const yearlySalaryGross = _monthlySalary * 12;
+
+                // 1. 计算场景函数
+                const calcScenario = (amountMovedToSalary) => {
+                    const finalBonus = Math.max(0, _bonus - amountMovedToSalary);
+                    const salaryIncomeTotal = yearlySalaryGross + amountMovedToSalary;
+                    
+                    const finalSalaryTaxableIncome = Math.max(0, salaryIncomeTotal - baseDeductions);
+                    
+                    const salaryTaxData = calculateTax(finalSalaryTaxableIncome, COMPREHENSIVE_TAX_BRACKETS);
+                    const bonusTaxData = calculateTax(finalBonus, BONUS_TAX_BRACKETS);
+                    
+                    const totalTax = salaryTaxData.tax + bonusTaxData.tax;
+                    const netIncome = (yearlySalaryGross + _bonus) - totalTax - yearlyInsurance; 
+
+                    return {
+                        movedToSalary: amountMovedToSalary,
+                        finalBonus,
+                        salaryIncomeTotal, // 税前工资总入
+                        baseDeductions, // 各项扣除合计
+                        salaryTaxableIncome: finalSalaryTaxableIncome, // 应纳税所得额
+                        salaryTaxData, // 包含 tax, rate, deduction
+                        bonusTaxData, // 包含 tax, rate, deduction
+                        totalTax,
+                        netIncome
+                    };
+                };
+
+                const originalScenario = calcScenario(0);
+                let bestScenario = originalScenario;
+                let minTax = originalScenario.totalTax;
+
+                const tryUpdate = (scenario) => {
+                    const EPSILON = 0.01; 
+                    if (scenario.totalTax < minTax - EPSILON) {
+                        minTax = scenario.totalTax;
+                        bestScenario = scenario;
+                    } 
+                    else if (Math.abs(scenario.totalTax - minTax) <= EPSILON) {
+                        if (scenario.movedToSalary < bestScenario.movedToSalary) {
+                            bestScenario = scenario;
+                        }
+                    }
+                };
+
+                for (let move = 1; move <= 100 && move <= _bonus; move++) { tryUpdate(calcScenario(move)); }
+                
+                const criticalPoints = [36000, 144000, 300000, 420000, 660000, 960000];
+                criticalPoints.forEach(point => {
+                    if (_bonus > point) {
+                        const moveAmount = _bonus - point;
+                        if (moveAmount >= 0) tryUpdate(calcScenario(moveAmount));
+                    }
+                });
+
+                for (let move = 0; move <= _bonus; move += 1000) { tryUpdate(calcScenario(move)); }
+                
+                if (_bonus > 0) {
+                    const start = Math.max(0, bestScenario.movedToSalary - 5000);
+                    const end = Math.min(_bonus, bestScenario.movedToSalary + 5000);
+                    for (let move = start; move <= end; move += 100) { tryUpdate(calcScenario(move)); }
+                }
+
+                return {
+                    original: originalScenario,
+                    optimal: bestScenario,
+                    saved: originalScenario.totalTax - bestScenario.totalTax
+                };
+            }, [monthlySalary, bonus, insurance, deductions]);
+
+            const activeDetails = result[detailView];
+            const isOptimalView = detailView === 'optimal';
+
+            return (
+                <div className="min-h-screen bg-gray-50 text-gray-800 font-sans pb-20">
+                    {/* 页面宽度调整：从 max-w-4xl 增加到 max-w-6xl */}
+                    <div className="max-w-6xl mx-auto p-4 md:p-8">
+                        
+                        {/* Header */}
+                        <div className="flex items-center justify-between mb-8">
+                            <div>
+                                <h1 className="text-2xl md:text-3xl font-bold text-gray-900 flex items-center gap-3">
+                                    <Calculator className="text-blue-600" />
+                                    年度薪资个税优化器
+                                </h1>
+                                <p className="text-gray-500 mt-2 text-sm md:text-base">智能拆分年终奖与月薪，测算最优税负方案</p>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+                            
+                            {/* 左侧：输入区 (占比更小一点，让右边更宽) */}
+                            <div className="lg:col-span-1 space-y-6">
+                                <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
+                                    <h2 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
+                                        <Wallet size={18} className="text-blue-500" />
+                                        收入信息 (税前)
+                                    </h2>
+                                    <div className="space-y-4">
+                                        <InputField label="月基本工资" value={monthlySalary} onChange={setMonthlySalary} icon={Wallet} />
+                                        <InputField label="预计年终奖" value={bonus} onChange={setBonus} icon={PieChart} />
+                                    </div>
+                                </div>
+
+                                <div className="bg-white rounded-2xl p-6 shadow-sm border border-gray-100">
+                                    <h2 className="font-bold text-gray-800 mb-4 flex items-center gap-2">
+                                        <TrendingDown size={18} className="text-orange-500" />
+                                        扣除项 (每月)
+                                    </h2>
+                                    <div className="space-y-4">
+                                        <InputField label="五险一金 (个人部分)" value={insurance} onChange={setInsurance} />
+                                        <InputField label="专项附加扣除总额" value={deductions} onChange={setDeductions} />
+                                    </div>
+                                    <div className="mt-4 p-3 bg-orange-50 rounded-lg text-xs text-orange-700 flex gap-2">
+                                        <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                                        <span>已自动扣除起征点 5000元/月。</span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {/* 右侧：结果区 (利用更宽的空间) */}
+                            <div className="lg:col-span-2 space-y-6">
+                                
+                                {/* 节税摘要 Banner */}
+                                <div className="bg-gradient-to-r from-blue-600 to-indigo-600 rounded-2xl p-6 text-white shadow-lg flex flex-col md:flex-row items-center justify-between gap-4">
+                                    <div>
+                                        <div className="text-blue-100 text-sm mb-1 font-medium">通过优化方案，预计每年为您节省个税</div>
+                                        <div className="text-4xl font-bold tracking-tight">
+                                            {formatCurrency(result.saved)}
+                                        </div>
+                                    </div>
+                                    <div className="bg-white/10 backdrop-blur-md rounded-lg p-3 border border-white/20 text-xs md:text-sm max-w-xs">
+                                        {result.saved > 10 ? (
+                                            <span>
+                                                建议将 <span className="font-bold text-yellow-300 mx-1">{formatCurrency(result.optimal.movedToSalary)}</span> 的年终奖并入平时工资发放。
+                                            </span>
+                                        ) : (
+                                            <span>当前方案已是最优。</span>
+                                        )}
+                                    </div>
+                                </div>
+
+                                {/* 方案对比卡片 */}
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                                    <ResultCard 
+                                        title="原始方案" 
+                                        totalTax={result.original.totalTax}
+                                        netIncome={result.original.netIncome}
+                                        details={result.original}
+                                        highlight={false}
+                                        isActive={detailView === 'original'}
+                                        onClick={() => setDetailView('original')}
+                                    />
+                                    <ResultCard 
+                                        title="最优方案" 
+                                        totalTax={result.optimal.totalTax}
+                                        netIncome={result.optimal.netIncome}
+                                        details={result.optimal}
+                                        isOptimal={true}
+                                        highlight={true}
+                                        isActive={detailView === 'optimal'}
+                                        onClick={() => setDetailView('optimal')}
+                                    />
+                                </div>
+
+                                {/* 详细分析 */}
+                                <div className={`bg-white rounded-2xl shadow-sm border transition-colors duration-300 overflow-hidden ${isOptimalView ? 'border-green-100' : 'border-blue-100'}`}>
+                                    <div className="p-6 border-b border-gray-100 flex justify-between items-center">
+                                        <div className="flex items-center gap-2">
+                                            <div className={`w-2 h-6 rounded-full ${isOptimalView ? 'bg-green-500' : 'bg-blue-500'}`}></div>
+                                            <h3 className="font-bold text-gray-800 text-lg">
+                                                {isOptimalView ? '最优方案' : '原始方案'}执行细节
+                                            </h3>
+                                        </div>
+                                        
+                                        <div className="bg-gray-100 p-1 rounded-lg flex text-xs font-medium">
+                                            <button 
+                                                onClick={() => setDetailView('original')}
+                                                className={`px-4 py-2 rounded-md transition-all ${!isOptimalView ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500'}`}
+                                            >
+                                                原始
+                                            </button>
+                                            <button 
+                                                onClick={() => setDetailView('optimal')}
+                                                className={`px-4 py-2 rounded-md transition-all ${isOptimalView ? 'bg-white text-green-600 shadow-sm' : 'text-gray-500'}`}
+                                            >
+                                                最优
+                                            </button>
+                                        </div>
+                                    </div>
+                                    
+                                    <div className="p-6 space-y-6">
+                                        
+                                        {/* 进度条可视化 */}
+                                        <div>
+                                            <div className="flex justify-between text-sm mb-2">
+                                                <span className="text-gray-500">奖金拆分示意</span>
+                                                <span className="font-medium text-gray-700">总奖金池: {formatCurrency(bonus)}</span>
+                                            </div>
+                                            <div className="h-6 bg-gray-100 rounded-full overflow-hidden flex text-xs font-medium text-white">
+                                                <div 
+                                                    className={`${isOptimalView ? 'bg-green-500' : 'bg-blue-500'} flex items-center justify-center transition-all duration-500`}
+                                                    style={{ width: `${(activeDetails.finalBonus / (bonus || 1)) * 100}%` }}
+                                                >
+                                                    {activeDetails.finalBonus > 0 && '单独计税'}
+                                                </div>
+                                                <div 
+                                                    className={`${isOptimalView ? 'bg-green-300' : 'bg-blue-300'} flex items-center justify-center transition-all duration-500`}
+                                                    style={{ width: `${(activeDetails.movedToSalary / (bonus || 1)) * 100}%` }}
+                                                >
+                                                    {activeDetails.movedToSalary > 0 && '并入工资'}
+                                                </div>
+                                            </div>
+                                            <div className="flex justify-between text-xs text-gray-400 mt-2">
+                                                <span>单独计税: {formatCurrency(activeDetails.finalBonus)}</span>
+                                                <span>并入工资: {formatCurrency(activeDetails.movedToSalary)}</span>
+                                            </div>
+                                        </div>
+
+                                        {/* 详情数据 - 左右对照布局 */}
+                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
+                                            
+                                            {/* 左侧：工资详情卡 */}
+                                            <div className={`rounded-xl p-4 border ${isOptimalView ? 'bg-green-50/50 border-green-100' : 'bg-blue-50/50 border-blue-100'}`}>
+                                                <h4 className="text-xs font-bold uppercase tracking-wider mb-3 pb-2 border-b border-gray-200 text-gray-700">
+                                                    工资部分 (综合所得)
+                                                </h4>
+                                                
+                                                <DetailRow 
+                                                    label="原始年薪:" 
+                                                    value={formatCurrency(monthlySalary * 12)} 
+                                                />
+                                                <DetailRow 
+                                                    label="+ 奖金并入:" 
+                                                    value={formatCurrency(activeDetails.movedToSalary)} 
+                                                    valueClass={isOptimalView ? "text-green-600 font-medium" : "text-blue-600 font-medium"}
+                                                />
+                                                <DetailRow 
+                                                    label="- 各项扣除:" 
+                                                    value={`-${formatCurrency(activeDetails.baseDeductions)}`} 
+                                                    isSecondary 
+                                                />
+                                                
+                                                <DetailRow 
+                                                    label="应纳税所得额:" 
+                                                    value={formatCurrency(activeDetails.salaryTaxableIncome)} 
+                                                    isHeader 
+                                                    isBorderTop
+                                                />
+                                                <DetailRow 
+                                                    label="适用税率:" 
+                                                    value={`${(activeDetails.salaryTaxData.rate * 100).toFixed(0)}%`} 
+                                                    isSecondary
+                                                />
+                                                <DetailRow 
+                                                    label="年度扣除数:" 
+                                                    value={activeDetails.salaryTaxData.deduction} 
+                                                    isSecondary
+                                                />
+                                                
+                                                <DetailRow 
+                                                    label="工资个税:" 
+                                                    value={formatCurrency(activeDetails.salaryTaxData.tax)} 
+                                                    valueClass={isOptimalView ? "text-green-600 font-bold" : "text-blue-600 font-bold"}
+                                                    isHeader 
+                                                    isBorderTop
+                                                />
+                                            </div>
+                                            
+                                            {/* 右侧：奖金详情卡 */}
+                                            <div className={`rounded-xl p-4 border ${isOptimalView ? 'bg-green-50/50 border-green-100' : 'bg-blue-50/50 border-blue-100'}`}>
+                                                <h4 className="text-xs font-bold uppercase tracking-wider mb-3 pb-2 border-b border-gray-200 text-gray-700">
+                                                    年终奖部分 (单独计税)
+                                                </h4>
+                                                
+                                                <DetailRow 
+                                                    label="原始奖金:" 
+                                                    value={formatCurrency(bonus)} 
+                                                />
+                                                <DetailRow 
+                                                    label="- 移出至工资:" 
+                                                    value={`-${formatCurrency(activeDetails.movedToSalary)}`} 
+                                                    valueClass="text-gray-500"
+                                                />
+                                                <DetailRow 
+                                                    label=" " 
+                                                    value=" " 
+                                                    isSecondary // 占位行
+                                                />
+
+                                                <DetailRow 
+                                                    label="实际申报奖金:" 
+                                                    value={formatCurrency(activeDetails.finalBonus)} 
+                                                    isHeader 
+                                                    isBorderTop
+                                                />
+                                                <DetailRow 
+                                                    label="适用税率:" 
+                                                    value={`${(activeDetails.bonusTaxData.rate * 100).toFixed(0)}%`} 
+                                                    isSecondary
+                                                />
+                                                <DetailRow 
+                                                    label="月度扣除数:" 
+                                                    value={activeDetails.bonusTaxData.deduction} 
+                                                    valueClass="text-red-500 font-bold"
+                                                    isSecondary
+                                                />
+                                                
+                                                <DetailRow 
+                                                    label="奖金个税:" 
+                                                    value={formatCurrency(activeDetails.bonusTaxData.tax)} 
+                                                    valueClass={isOptimalView ? "text-green-600 font-bold" : "text-blue-600 font-bold"}
+                                                    isHeader 
+                                                    isBorderTop
+                                                />
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* 税率表组件 */}
+                                <TaxTable />
+                                
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        }
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<SalaryTaxOptimizer />);
+    </script>
+</body>
+</html>
